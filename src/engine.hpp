@@ -3,11 +3,15 @@
 #include "chess.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace chess::engine {
+
+using Clock = std::chrono::steady_clock;
 
 constexpr int INF = 32000;
 constexpr int MATE = 30000;
@@ -16,9 +20,20 @@ constexpr int value[] = {
     100, 320, 330, 500, 900, 0, 0
 };
 
+// Вариант продолжения партии
 struct Line {
     int score;
     std::vector<Move> pv;
+};
+
+// Исключение для остановки поиска
+struct Timeout {};
+
+// Ограничения и статистика поиска
+struct Limits {
+    Clock::time_point deadline;
+
+    std::uint64_t nodes = 0;
 };
 
 // Статическая оценка позиции
@@ -43,10 +58,10 @@ inline int evaluate(const Position& p) {
                     - std::abs(2 * x - 7)
                     - std::abs(2 * y - 7);
 
-                // Материал
+                // Материальная стоимость
                 side += value[t];
 
-                // Продвижение и централизация пешек
+                // Продвижение пешек
                 if (t == Pawn) {
                     side += 6 * y + 2 * center;
                 }
@@ -79,12 +94,14 @@ inline int priority(const Position& p, Move m) {
     Piece victim = p.at(other(p.turn), m.to);
     Piece attacker = p.at(p.turn, m.from);
 
+    // Взятие на проходе
     if (attacker == Pawn && m.to == p.ep) {
         victim = Pawn;
     }
 
     int gain = value[m.promotion];
 
+    // Приоритет взятия дорогой фигуры дешёвой
     if (victim != Empty) {
         gain += 10 * value[victim] - value[attacker];
     }
@@ -98,8 +115,16 @@ inline Line search(
     int depth,
     int alpha,
     int beta,
-    int ply
+    int ply,
+    Limits& limits
 ) {
+    // Проверяем ограничение времени
+    if (Clock::now() >= limits.deadline) {
+        throw Timeout{};
+    }
+
+    ++limits.nodes;
+
     auto moves = legal_moves(p);
 
     bool check = in_check(p, p.turn);
@@ -120,7 +145,7 @@ inline Line search(
             ? evaluate(p)
             : -evaluate(p);
 
-        // Ограничиваем дополнительную глубину
+        // Ограничение дополнительной глубины
         if (depth <= -4) {
             return {score, {}};
         }
@@ -156,11 +181,13 @@ inline Line search(
             depth - 1,
             -beta,
             -alpha,
-            ply + 1
+            ply + 1,
+            limits
         );
 
         int score = -child.score;
 
+        // Обновление лучшего варианта
         if (score > best.score) {
             best = {score, {m}};
 
@@ -182,49 +209,99 @@ inline Line search(
     return best;
 }
 
-// Поиск и сортировка лучших вариантов
+// Поиск лучших продолжений на заданной глубине
 inline std::vector<Line> analyze(
     const Position& p,
-    int depth
+    int depth,
+    Limits& limits,
+    const std::vector<Line>& previous,
+    std::size_t count
 ) {
-    std::vector<Line> lines;
+    std::vector<Line> top;
 
-    for (Move m : legal_moves(p)) {
+    if (!count) {
+        return top;
+    }
+
+    auto moves = legal_moves(p);
+
+    // Сначала рассматриваем лучшие ходы прошлой итерации
+    auto first = moves.begin();
+
+    for (const auto& line : previous) {
+        if (line.pv.empty()) {
+            continue;
+        }
+
+        Move best = line.pv.front();
+
+        auto it = std::find_if(
+            first,
+            moves.end(),
+            [&](Move m) {
+                return m.from == best.from &&
+                       m.to == best.to &&
+                       m.promotion == best.promotion;
+            }
+        );
+
+        if (it != moves.end()) {
+            std::iter_swap(first++, it);
+        }
+    }
+
+    // Анализ корневых ходов
+    for (Move m : moves) {
+        int alpha = top.size() == count
+            ? top.back().score
+            : -INF;
+
         auto line = search(
             p.after(m),
             depth - 1,
             -INF,
-            INF,
-            1
+            -alpha,
+            1,
+            limits
         );
 
         line.score = -line.score;
 
+        // Ход не улучшает текущую тройку
+        if (line.score <= alpha) {
+            continue;
+        }
+
         line.pv.insert(line.pv.begin(), m);
 
-        lines.push_back(line);
+        auto it = std::find_if(
+            top.begin(),
+            top.end(),
+            [&](const Line& a) {
+                return a.score < line.score;
+            }
+        );
+
+        top.insert(it, std::move(line));
+
+        if (top.size() > count) {
+            top.pop_back();
+        }
     }
 
-    std::stable_sort(
-        lines.begin(),
-        lines.end(),
-        [](const Line& a, const Line& b) {
-            return a.score > b.score;
-        }
-    );
-
     // Переводим оценки к точке зрения белых
-    for (auto& line : lines) {
-        if (p.turn == Black) {
+    if (p.turn == Black) {
+        for (auto& line : top) {
             line.score = -line.score;
         }
     }
 
-    return lines;
+    return top;
 }
 
 // Форматирование оценки
 inline std::string format(int score) {
+    // Мат в несколько ходов
     if (std::abs(score) > MATE - 100) {
         int n = (MATE - std::abs(score) + 1) / 2;
 
@@ -232,6 +309,7 @@ inline std::string format(int score) {
             + std::to_string(n);
     }
 
+    // Обычная оценка в пешках
     std::ostringstream out;
 
     out << std::showpos
