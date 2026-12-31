@@ -1,530 +1,279 @@
-#include "chess.hpp"
-#include "engine.hpp"
-
-#include <algorithm>
-#include <chrono>
-#include <cstdlib>
-#include <iostream>
-#include <string>
-#include <utility>
-#include <vector>
+#include "batch.hpp"
+#include <charconv>
 #include <unistd.h>
 
+namespace {
 using namespace chess;
 using std::cout;
 using std::string;
 
-// Настройки движка
-constexpr int MAX_DEPTH = 12;
-constexpr int THINK_MS = 1500;
-constexpr int TOP_MOVES = 3;
-
-static_assert(MAX_DEPTH > 0 && THINK_MS > 0 && TOP_MOVES > 0);
-
-// Состояние партии
 struct State {
     Position pos = Position::start();
     Move last{none, none};
     string san;
 };
 
-// Преобразование хода в SAN
-string san(
-    const Position& p,
-    Move m,
-    const std::vector<Move>& moves
-) {
+string san(const Position &p, Move m, const MoveList &moves) {
     Piece t = p.at(p.turn, m.from);
-
-    bool capture = p.at(other(p.turn), m.to) != Empty ||
-                   (t == Pawn && m.to == p.ep);
-
-    char file = 'a' + m.from % 8;
-    char rank = '1' + m.from / 8;
-
+    bool capture = p.at(other(p.turn), m.to) != Empty || (t == Pawn && m.to == p.ep);
+    char file = 'a' + m.from % 8, rank = '1' + m.from / 8;
     string s;
-
-    // Рокировка
-    if (t == King && std::abs(m.to - m.from) == 2) {
+    if (t == King && std::abs(m.to - m.from) == 2)
         s = m.to > m.from ? "O-O" : "O-O-O";
-    } else {
+    else {
         if (t == Pawn) {
-            if (capture) {
+            if (capture)
                 s += file;
-            }
         } else {
             s += "PNBRQK"[t];
-
-            bool ambiguous = false;
-            bool sameFile = false;
-            bool sameRank = false;
-
-            // Разрешение неоднозначности
+            bool ambiguous = false, sameFile = false, sameRank = false;
             for (Move a : moves) {
-                if (a.from == m.from ||
-                    a.to != m.to ||
-                    p.at(p.turn, a.from) != t) {
+                if (a.from == m.from || a.to != m.to || p.at(p.turn, a.from) != t)
                     continue;
-                }
-
                 ambiguous = true;
-
                 sameFile |= a.from % 8 == m.from % 8;
                 sameRank |= a.from / 8 == m.from / 8;
             }
-
-            if (ambiguous && (!sameFile || sameRank)) {
+            if (ambiguous && (!sameFile || sameRank))
                 s += file;
-            }
-
-            if (sameFile) {
+            if (sameFile)
                 s += rank;
-            }
         }
-
-        // Взятие
-        if (capture) {
+        if (capture)
             s += 'x';
-        }
-
-        // Конечная клетка
         s += m.uci().substr(2, 2);
-
-        // Превращение пешки
         if (m.promotion != Empty) {
             s += '=';
             s += "PNBRQK"[m.promotion];
         }
     }
-
-    // Шах или мат
-    Position next = p.after(m);
-
-    if (in_check(next, next.turn)) {
-        s += legal_moves(next).empty() ? '#' : '+';
-    }
-
+    auto q = p.after(m);
+    if (in_check(q, q.turn))
+        s += legal_moves(q).empty() ? '#' : '+';
     return s;
 }
 
-// Отрисовка шахматной доски
-void draw(const State& state, bool color, bool check) {
-    const auto& p = state.pos;
-
-    const char* icons[] = {
-        "♟", "♞", "♝", "♜", "♛", "♚", " "
-    };
-
-    const char* files = "    a  b  c  d  e  f  g  h\n";
-
-    if (color) {
+void draw(const State &state, bool color, bool check) {
+    const auto &p = state.pos;
+    const char *icons[] = {"♟", "♞", "♝", "♜", "♛", "♚", " "};
+    const char *files = "    a  b  c  d  e  f  g  h\n";
+    if (color)
         cout << "\033[2J\033[H";
-    }
-
     cout << files;
-
     auto white = p.occupied(White);
-
     for (int y = 7; y >= 0; --y) {
         cout << y + 1 << "  ";
-
         for (int x = 0; x < 8; ++x) {
             int sq = 8 * y + x;
-
-            Color c = (white & bit(sq))
-                ? White
-                : Black;
-
+            Color c = (white & bit(sq)) ? White : Black;
             Piece t = p.at(c, sq);
-
-            // ASCII-режим
             if (!color) {
-                cout << ' '
-                     << (c == White ? "PNBRQK." : "pnbrqk.")[t]
-                     << ' ';
-
+                cout << ' ' << (c == White ? "PNBRQK." : "pnbrqk.")[t] << ' ';
                 continue;
             }
-
-            // Цвет клетки
             int bg = (x + y) % 2 ? 109 : 66;
-
-            // Подсветка последнего хода
-            if (sq == state.last.from) {
+            if (sq == state.last.from)
                 bg = 136;
-            }
-
-            if (sq == state.last.to) {
+            if (sq == state.last.to)
                 bg = 178;
-            }
-
-            // Подсветка шаха
-            if (check && c == p.turn && t == King) {
+            if (check && c == p.turn && t == King)
                 bg = 167;
-            }
-
-            // Цвет фигуры
-            int fg = c == White ? 231 : 16;
-
-            cout << "\033[48;5;" << bg
-                 << ";38;5;" << fg
-                 << "m "
-                 << icons[t]
+            cout << "\033[48;5;" << bg << ";38;5;" << (c == White ? 231 : 16) << "m " << icons[t]
                  << " \033[0m";
         }
-
         cout << "  " << y + 1 << '\n';
     }
-
     cout << files << '\n';
 }
 
-// Итеративное углубление
-void print_analysis(const Position& p) {
-    using namespace std::chrono;
-
+struct Settings {
+    int ms = 1500, depth = 12, top = 3;
+    bool automatic = true;
+};
+void analyze(engine::Engine &engine, const std::vector<State> &history, Settings cfg) {
+    auto &p = history.back().pos;
+    std::vector<engine::Key> past;
+    for (std::size_t i = 0; i + 1 < history.size(); ++i)
+        past.push_back(zobrist(history[i].pos));
     auto root = legal_moves(p);
-
-    if (root.empty()) {
+    auto result = engine.run(p, past, cfg.ms, cfg.depth, cfg.top, [&](const engine::Result &r) {
+        cout << "Глубина " << r.depth << "  " << engine::format(r.lines.front().score) << "  "
+             << san(p, r.lines.front().pv.front(), root) << "  узлов: " << r.nodes << std::endl;
+    });
+    cout << "Время: " << result.us / 1000 << " мс  Узлов: " << result.nodes
+         << "  NPS: " << result.nodes * 1000000ULL / std::max(1LL, result.us)
+         << "  TT: " << result.hits << "  отсечений TT: " << result.cuts << '\n';
+    if (result.lines.empty()) {
+        cout << "Не завершена глубина 1. Увеличь time.\n";
         return;
     }
-
-    auto start = engine::Clock::now();
-
-    engine::Limits limits{
-        start + milliseconds(THINK_MS)
-    };
-
-    std::vector<engine::Line> best;
-
-    cout << "\nАнализ позиции...\n\n";
-
-    for (int d = 1; d <= MAX_DEPTH; ++d) {
-        try {
-            auto lines = engine::analyze(
-                p,
-                d,
-                limits,
-                best,
-                TOP_MOVES
-            );
-
-            if (engine::Clock::now() >= limits.deadline) {
-                break;
-            }
-
-            best = std::move(lines);
-
-        } catch (const engine::Timeout&) {
-            break;
-        }
-
-        // Результат текущей итерации
-        cout << "Глубина " << d
-             << "  "
-             << engine::format(best.front().score)
-             << "  "
-             << san(p, best.front().pv.front(), root)
-             << "  узлов: "
-             << limits.nodes
-             << std::endl;
-
-        // Мат в один ход
-        if (std::abs(best.front().score) == engine::MATE - 1) {
-            break;
-        }
-    }
-
-    // Статистика
-    auto us = duration_cast<microseconds>(
-        engine::Clock::now() - start
-    ).count();
-
-    cout << "\nВремя: " << us / 1000 << " мс";
-    cout << "  Узлов: " << limits.nodes;
-
-    if (us > 0) {
-        cout << "  NPS: "
-             << limits.nodes * 1000000ULL / us;
-    }
-
-    cout << '\n';
-
-    if (best.empty()) {
-        cout << "Не завершена глубина 1. Увеличь THINK_MS.\n";
-        return;
-    }
-
-    // Лучшие продолжения
-    cout << "\nЛучшие продолжения:\n\n";
-
-    for (std::size_t i = 0; i < best.size(); ++i) {
+    int i = 0;
+    for (auto &line : result.lines) {
+        cout << ++i << ") " << engine::format(line.score) << "  ";
         Position q = p;
-
-        cout << i + 1 << ") "
-             << engine::format(best[i].score)
-             << "  ";
-
-        for (Move m : best[i].pv) {
-            cout << san(q, m, legal_moves(q))
-                 << ' ';
-
+        for (auto m : line.pv) {
+            cout << san(q, m, legal_moves(q)) << ' ';
             q = q.after(m);
         }
-
         cout << '\n';
     }
-
-    cout << "\nЛучший ход: "
-         << san(p, best.front().pv.front(), root)
-         << "  Оценка: "
-         << engine::format(best.front().score)
-         << "\n\n";
+    cout << "Лучший ход: " << san(p, result.lines.front().pv.front(), root)
+         << "  Оценка: " << engine::format(result.lines.front().score) << "\n";
 }
-
-int main(int argc, char** argv) {
-    bool color = isatty(STDOUT_FILENO) &&
-                 !std::getenv("NO_COLOR");
-
-    // Автоматический анализ включён по умолчанию
-    bool autoAnalysis = true;
-
-    // Аргументы командной строки
+int number(const string &s, int max) {
+    int n = 0;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
+    return ec == std::errc{} && ptr == s.data() + s.size() && n > 0 && n <= max ? n : 0;
+}
+} // namespace
+int main(int argc, char **argv) {
+    Settings cfg;
+    bool color = isatty(STDOUT_FILENO) && !std::getenv("NO_COLOR");
+    if (argc == 4 && string(argv[1]) == "--batch") {
+        int ms = number(argv[2], 600000), d = number(argv[3], 60);
+        if (!ms || !d)
+            return 2;
+        return batch(ms, d);
+    }
     for (int i = 1; i < argc; ++i) {
-        if (string(argv[i]) == "--ascii") {
+        if (string(argv[i]) == "--ascii")
             color = false;
-        }
-
-        if (string(argv[i]) == "--no-auto") {
-            autoAnalysis = false;
+        else if (string(argv[i]) == "--no-auto")
+            cfg.automatic = false;
+        else {
+            std::cerr << "Usage: chess_engine [--ascii] [--no-auto] | --batch MS DEPTH\n";
+            return 2;
         }
     }
-
+    engine::Engine ai;
     std::vector<State> history(1);
-
     while (true) {
-        const auto& state = history.back();
-        const auto& p = state.pos;
-
+        const auto &state = history.back();
+        const auto &p = state.pos;
         auto moves = legal_moves(p);
-
         bool check = in_check(p, p.turn);
-
+        std::vector<engine::Key> keys;
+        for (auto &s : history)
+            keys.push_back(zobrist(s.pos));
+        bool rep = engine::repeated(keys, p.halfmove), fifty = p.halfmove >= 100;
+        bool finished = moves.empty() || rep || fifty;
         draw(state, color, check);
-
-        // Информация о позиции
-        cout << "Ход: " << p.fullmove
-             << "  Легальных ходов: "
-             << moves.size() << '\n';
-
-        if (history.size() > 1) {
-            cout << "Последний ход: "
-                 << state.san << '\n';
-        }
-
-        cout << "\n";
-        cout << "moves  history  eval  go  auto  undo  new  help  quit\n";
-
-        cout << "Автоанализ: "
-             << (autoAnalysis ? "ON" : "OFF")
-             << '\n';
-
-        // Проверка завершения партии
+        cout << "Ход: " << p.fullmove << "  Легальных ходов: " << moves.size() << '\n';
+        if (history.size() > 1)
+            cout << "Последний ход: " << state.san << '\n';
+        cout << "moves  history  eval  go  auto  time  depth  top  undo  new  help  quit\n";
+        cout << "Автоанализ: " << (cfg.automatic ? "ON" : "OFF") << "  " << cfg.ms
+             << " мс  Глубина до " << cfg.depth << "  Варианты: " << cfg.top << '\n';
         if (moves.empty()) {
-            if (check) {
-                cout << "Мат! Победили "
-                     << (p.turn == White ? "чёрные" : "белые")
-                     << '\n';
-            } else {
+            if (check)
+                cout << "Мат! Победили " << (p.turn == White ? "чёрные" : "белые") << '\n';
+            else
                 cout << "Пат! Ничья.\n";
-            }
-        } else {
-            if (check) {
+        } else if (rep)
+            cout << "Ничья: троекратное повторение.\n";
+        else if (fifty)
+            cout << "Ничья: правило 50 ходов.\n";
+        else {
+            if (check)
                 cout << "Шах!\n";
-            }
-
-            // Автоматический анализ позиции
-            if (autoAnalysis) {
-                print_analysis(p);
-            }
+            if (cfg.automatic)
+                analyze(ai, history, cfg);
         }
 
         while (true) {
-            cout << (moves.empty()
-                ? "> "
-                : p.turn == White
-                    ? "Белые > "
-                    : "Чёрные > ");
-
+            cout << (finished ? "> " : p.turn == White ? "Белые > " : "Чёрные > ");
             string input;
-
-            if (!(std::cin >> input) || input == "quit") {
+            if (!(std::cin >> input) || input == "quit")
                 return 0;
-            }
-
-            // Переключение автоматического анализа
             if (input == "auto") {
-                autoAnalysis = !autoAnalysis;
-
-                cout << "Автоанализ: "
-                     << (autoAnalysis ? "ON" : "OFF")
-                     << '\n';
-
-                if (autoAnalysis && !moves.empty()) {
-                    print_analysis(p);
-                }
-
+                cfg.automatic = !cfg.automatic;
+                cout << "Автоанализ: " << (cfg.automatic ? "ON" : "OFF") << '\n';
+                if (cfg.automatic && !finished)
+                    analyze(ai, history, cfg);
                 continue;
             }
-
-            // Новая партия
             if (input == "new") {
                 history.resize(1);
+                ai.clear();
                 break;
             }
-
-            // Отмена последнего хода
             if (input == "undo") {
-                if (history.size() == 1) {
+                if (history.size() == 1)
+                    continue;
+                history.pop_back();
+                break;
+            }
+            if (input == "help") {
+                cout << "SAN или UCI: e4, Nf3, exd5, O-O, e8=Q, e2e4\n"
+                     << "moves — ходы, history — партия, undo — отмена, new — новая игра\n"
+                     << "eval — статика, go — поиск, auto — вкл/выкл анализ, clear — сброс кеша\n"
+                     << "time 3000 — мс, depth 10 — предел в полуходах, top 5 — число вариантов\n"
+                     << "Настройки применяются к следующему поиску. quit — выход.\n";
+                continue;
+            }
+            if (input == "clear") {
+                ai.clear();
+                cout << "Кеш очищен.\n";
+                continue;
+            }
+            if (input == "time" || input == "depth" || input == "top") {
+                string token;
+                if (!(std::cin >> token))
+                    return 0;
+                int max = input == "time" ? 600000 : input == "depth" ? 60 : 256;
+                int n = number(token, max);
+                if (!n) {
+                    cout << "Введите число от 1 до " << max << '\n';
                     continue;
                 }
-
-                history.pop_back();
-
-                break;
-            }
-
-            // Справка
-            if (input == "help") {
-                cout << "\nДоступные команды:\n\n";
-
-                cout << "  moves    Все легальные ходы\n";
-                cout << "  history  История партии\n";
-                cout << "  eval     Статическая оценка\n";
-                cout << "  go       Анализ движком\n";
-                cout << "  auto     Переключить автоанализ\n";
-                cout << "  undo     Отменить ход\n";
-                cout << "  new      Новая партия\n";
-                cout << "  help     Список команд\n";
-                cout << "  quit     Выход\n";
-
-                cout << "\nПримеры ходов:\n\n";
-
-                cout << "  e4       Ход пешки\n";
-                cout << "  Nf3      Ход коня\n";
-                cout << "  Bc4      Ход слона\n";
-                cout << "  Qxd5     Взятие ферзём\n";
-                cout << "  O-O      Короткая рокировка\n";
-                cout << "  O-O-O    Длинная рокировка\n";
-                cout << "  e8=Q     Превращение пешки\n";
-
-                cout << '\n';
-
+                (input == "time" ? cfg.ms : input == "depth" ? cfg.depth : cfg.top) = n;
+                cout << input << " = " << n << '\n';
                 continue;
             }
-
-            // История партии
             if (input == "history") {
-                cout << "\nИстория партии:\n\n";
-
                 for (std::size_t i = 1; i < history.size(); ++i) {
-                    if (i % 2) {
+                    if (i % 2)
                         cout << (i + 1) / 2 << ". ";
-                    }
-
                     cout << history[i].san << ' ';
                 }
-
-                if (moves.empty()) {
-                    cout << (!check
-                        ? "1/2-1/2"
-                        : p.turn == White
-                            ? "0-1"
-                            : "1-0");
-                }
-
-                cout << "\n\n";
-
-                continue;
-            }
-
-            // Все легальные ходы
-            if (input == "moves") {
+                if (finished)
+                    cout << ((moves.empty() && check) ? (p.turn == White ? "0-1" : "1-0")
+                                                      : "1/2-1/2");
                 cout << '\n';
-
-                for (Move m : moves) {
+                continue;
+            }
+            if (input == "moves") {
+                for (auto m : moves)
                     cout << san(p, m, moves) << ' ';
-                }
-
-                cout << "\n\n";
-
+                cout << '\n';
                 continue;
             }
-
-            // Завершённая партия
-            if (moves.empty()) {
-                cout << "Партия завершена. "
-                     << "Используй new или undo.\n";
-
+            if (finished) {
+                cout << "Партия завершена. Используй new или undo.\n";
                 continue;
             }
-
-            // Статическая оценка
             if (input == "eval") {
-                cout << "\nСтатическая оценка: "
-                     << engine::format(engine::evaluate(p))
-                     << "\n\n";
-
+                cout << "Статическая оценка: " << engine::format(engine::evaluate(p)) << '\n';
                 continue;
             }
-
-            // Ручной анализ
             if (input == "go") {
-                print_analysis(p);
+                analyze(ai, history, cfg);
                 continue;
             }
-
-            // Поддержка рокировки через ноль
-            std::replace(
-                input.begin(),
-                input.end(),
-                '0',
-                'O'
-            );
-
+            std::replace(input.begin(), input.end(), '0', 'O');
             bool found = false;
-
-            // Поиск хода среди легальных
-            for (Move m : moves) {
-                string name = san(p, m, moves);
-
-                string shortName = name;
-
-                // Разрешаем не указывать шах и мат
-                if (name.back() == '+' || name.back() == '#') {
+            for (auto m : moves) {
+                auto name = san(p, m, moves), shortName = name;
+                if (name.back() == '+' || name.back() == '#')
                     shortName.pop_back();
-                }
-
-                if (input == name ||
-                    input == shortName ||
-                    input == m.uci()) {
-
-                    history.push_back({
-                        p.after(m),
-                        m,
-                        name
-                    });
-
+                if (input == name || input == shortName || input == m.uci()) {
+                    history.push_back({p.after(m), m, name});
                     found = true;
-
                     break;
                 }
             }
-
-            if (found) {
+            if (found)
                 break;
-            }
-
             cout << "Недопустимый ход. Введи moves.\n";
         }
     }
