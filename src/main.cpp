@@ -1,13 +1,17 @@
 #include "chess.hpp"
+#include "engine.hpp"
 
 #include <algorithm>
-#include <iostream>
 #include <cstdlib>
+#include <iostream>
 #include <unistd.h>
 
 using namespace chess;
 using std::cout;
 using std::string;
+
+constexpr int SEARCH_DEPTH = 3;
+constexpr int TOP_MOVES = 3;
 
 struct State {
     Position pos;
@@ -15,6 +19,7 @@ struct State {
     string san;
 };
 
+// Преобразование хода в стандартную шахматную нотацию
 string san(
     const Position& p,
     Move m,
@@ -35,18 +40,17 @@ string san(
         s = m.to > m.from ? "O-O" : "O-O-O";
     } else {
         if (type == Pawn) {
-            // При взятии пешкой указываем вертикаль
             if (capture) {
                 s += file;
             }
         } else {
             s += "PNBRQK"[type];
 
-            // Проверяем неоднозначность хода
             bool ambiguous = false;
             bool sameFile = false;
             bool sameRank = false;
 
+            // Проверяем неоднозначность хода
             for (Move a : moves) {
                 if (a.from == m.from ||
                     a.to != m.to ||
@@ -86,7 +90,7 @@ string san(
         }
     }
 
-    // Проверяем шах и мат
+    // Шах и мат
     Position next = p.after(m);
 
     if (in_check(next, next.turn)) {
@@ -96,6 +100,7 @@ string san(
     return s;
 }
 
+// Отрисовка шахматной доски
 void draw(const State& state, bool color, bool check) {
     const Position& p = state.pos;
 
@@ -105,12 +110,14 @@ void draw(const State& state, bool color, bool check) {
 
     const char* files = "    a  b  c  d  e  f  g  h\n";
 
-    // Очистка терминала
     if (color) {
         cout << "\033[2J\033[H";
     }
 
+    cout << '\n';
     cout << files;
+
+    Bitboard white = p.occupied(White);
 
     for (int y = 7; y >= 0; --y) {
         cout << y + 1 << "  ";
@@ -118,13 +125,13 @@ void draw(const State& state, bool color, bool check) {
         for (int x = 0; x < 8; ++x) {
             int sq = 8 * y + x;
 
-            Color c = (p.occupied(White) & bit(sq))
+            Color c = (white & bit(sq))
                 ? White
                 : Black;
 
             Piece piece = p.at(c, sq);
 
-            // Режим без цветного отображения
+            // ASCII-режим
             if (!color) {
                 cout << ' '
                      << (c == White ? "PNBRQK." : "pnbrqk.")[piece]
@@ -145,7 +152,7 @@ void draw(const State& state, bool color, bool check) {
                 bg = 178;
             }
 
-            // Подсветка шаха
+            // Подсветка короля под шахом
             if (check && c == p.turn && piece == King) {
                 bg = 167;
             }
@@ -164,6 +171,112 @@ void draw(const State& state, bool color, bool check) {
     }
 
     cout << files;
+    cout << '\n';
+}
+
+// Вывод истории партии
+void print_history(
+    const std::vector<State>& history,
+    bool finished,
+    bool check
+) {
+    cout << "\nИстория партии:\n\n";
+
+    for (size_t i = 1; i < history.size(); ++i) {
+        if (i % 2) {
+            cout << (i + 1) / 2 << ". ";
+        }
+
+        cout << history[i].san << ' ';
+    }
+
+    if (finished) {
+        Color turn = history.back().pos.turn;
+
+        cout << (!check
+            ? "1/2-1/2"
+            : turn == White
+                ? "0-1"
+                : "1-0");
+    }
+
+    cout << "\n\n";
+}
+
+// Статическая оценка позиции
+void print_evaluation(const Position& p) {
+    int score = engine::evaluate(p);
+
+    cout << "\nОценка позиции: "
+         << engine::format(score)
+         << "\n\n";
+}
+
+// Анализ позиции движком
+void print_analysis(const Position& p) {
+    cout << "\nАнализ позиции...\n" << std::flush;
+
+    auto lines = engine::analyze(p, SEARCH_DEPTH);
+
+    cout << "Глубина поиска: " << SEARCH_DEPTH << "\n\n";
+
+    for (size_t i = 0; i < lines.size() && i < TOP_MOVES; ++i) {
+        Position q = p;
+
+        cout << i + 1 << ") "
+             << engine::format(lines[i].score)
+             << "  ";
+
+        for (Move m : lines[i].pv) {
+            auto moves = legal_moves(q);
+
+            cout << san(q, m, moves) << ' ';
+
+            q = q.after(m);
+        }
+
+        cout << '\n';
+    }
+
+    if (!lines.empty() && !lines.front().pv.empty()) {
+        Move best = lines.front().pv.front();
+
+        cout << "\nЛучший ход: "
+             << san(p, best, legal_moves(p))
+             << '\n';
+
+        cout << "Оценка: "
+             << engine::format(lines.front().score)
+             << '\n';
+    }
+
+    cout << '\n';
+}
+
+// Вывод доступных команд
+void print_help() {
+    cout << "\nДоступные команды:\n\n";
+
+    cout << "  moves    Все легальные ходы\n";
+    cout << "  history  История партии\n";
+    cout << "  eval     Статическая оценка позиции\n";
+    cout << "  go       Анализ позиции движком\n";
+    cout << "  undo     Отменить последний ход\n";
+    cout << "  new      Начать новую партию\n";
+    cout << "  help     Список команд\n";
+    cout << "  quit     Выход\n";
+
+    cout << "\nПримеры ходов:\n\n";
+
+    cout << "  e4       Ход пешки\n";
+    cout << "  Nf3      Ход коня\n";
+    cout << "  Bc4      Ход слона\n";
+    cout << "  Qxd5     Взятие ферзём\n";
+    cout << "  O-O      Короткая рокировка\n";
+    cout << "  O-O-O    Длинная рокировка\n";
+    cout << "  e8=Q     Превращение пешки\n";
+
+    cout << '\n';
 }
 
 int main(int argc, char** argv) {
@@ -182,24 +295,40 @@ int main(int argc, char** argv) {
         auto moves = legal_moves(p);
 
         bool check = in_check(p, p.turn);
+        bool finished = moves.empty();
 
         draw(state, color, check);
+
+        // Информация о позиции
+        cout << "Ход: " << p.fullmove << '\n';
 
         if (history.size() > 1) {
             cout << "Последний ход: "
                  << state.san << '\n';
         }
 
-        cout << "moves  history  undo  quit\n";
+        cout << "Легальных ходов: "
+             << moves.size() << '\n';
 
-        if (moves.empty()) {
-            cout << (check ? "Мат\n" : "Пат\n");
+        cout << "\n";
+        cout << "moves  history  eval  go  undo  new  help  quit\n";
+        cout << "\n";
+
+        // Результат партии
+        if (finished) {
+            if (check) {
+                cout << "Мат! Победили "
+                     << (p.turn == White ? "чёрные" : "белые")
+                     << ".\n\n";
+            } else {
+                cout << "Пат! Ничья.\n\n";
+            }
         } else if (check) {
-            cout << "Шах!\n";
+            cout << "Шах!\n\n";
         }
 
         while (true) {
-            cout << (moves.empty()
+            cout << (finished
                 ? "> "
                 : p.turn == White
                     ? "Белые > "
@@ -211,7 +340,26 @@ int main(int argc, char** argv) {
                 return 0;
             }
 
-            // Отмена хода
+            // Справка
+            if (input == "help") {
+                print_help();
+                continue;
+            }
+
+            // Новая партия
+            if (input == "new") {
+                history.clear();
+
+                history.push_back({
+                    Position::start(),
+                    {none, none},
+                    ""
+                });
+
+                break;
+            }
+
+            // Отмена последнего хода
             if (input == "undo") {
                 if (history.size() > 1) {
                     history.pop_back();
@@ -222,39 +370,44 @@ int main(int argc, char** argv) {
 
             // История партии
             if (input == "history") {
-                for (size_t i = 1; i < history.size(); ++i) {
-                    if (i % 2) {
-                        cout << (i + 1) / 2 << ". ";
-                    }
-
-                    cout << history[i].san << ' ';
-                }
-
-                if (moves.empty()) {
-                    cout << (!check
-                        ? "1/2-1/2"
-                        : p.turn == White
-                            ? "0-1"
-                            : "1-0");
-                }
-
-                cout << '\n';
-
+                print_history(history, finished, check);
                 continue;
             }
 
-            // Все допустимые ходы в SAN
+            // Все легальные ходы
             if (input == "moves") {
+                cout << "\n";
+
                 for (Move m : moves) {
                     cout << san(p, m, moves) << ' ';
                 }
 
-                cout << '\n';
+                cout << "\n\n";
 
                 continue;
             }
 
-            // Разрешаем 0-0 вместо O-O
+            // Обработка завершённой партии
+            if (finished) {
+                cout << "Партия завершена. "
+                     << "Используй new или undo.\n";
+
+                continue;
+            }
+
+            // Статическая оценка
+            if (input == "eval") {
+                print_evaluation(p);
+                continue;
+            }
+
+            // Анализ движком
+            if (input == "go") {
+                print_analysis(p);
+                continue;
+            }
+
+            // Разрешаем 0-0 и 0-0-0
             std::replace(
                 input.begin(),
                 input.end(),
@@ -264,6 +417,7 @@ int main(int argc, char** argv) {
 
             bool found = false;
 
+            // Поиск введённого хода среди легальных
             for (Move m : moves) {
                 string name = san(p, m, moves);
 
@@ -294,7 +448,7 @@ int main(int argc, char** argv) {
                 break;
             }
 
-            cout << "Ход не распознан. Введи moves.\n";
+            cout << "Недопустимый ход. Введи moves.\n";
         }
     }
 }
