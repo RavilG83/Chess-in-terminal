@@ -16,7 +16,7 @@ using std::string;
 
 // Настройки движка
 constexpr int MAX_DEPTH = 12;
-constexpr int THINK_MS = 2500;
+constexpr int THINK_MS = 1500;
 constexpr int TOP_MOVES = 3;
 
 static_assert(MAX_DEPTH > 0 && THINK_MS > 0 && TOP_MOVES > 0);
@@ -59,7 +59,7 @@ string san(
             bool sameFile = false;
             bool sameRank = false;
 
-            // Проверяем неоднозначность хода
+            // Разрешение неоднозначности
             for (Move a : moves) {
                 if (a.from == m.from ||
                     a.to != m.to ||
@@ -97,7 +97,7 @@ string san(
         }
     }
 
-    // Шах и мат
+    // Шах или мат
     Position next = p.after(m);
 
     if (in_check(next, next.turn)) {
@@ -117,14 +117,13 @@ void draw(const State& state, bool color, bool check) {
 
     const char* files = "    a  b  c  d  e  f  g  h\n";
 
-    // Очистка терминала
     if (color) {
         cout << "\033[2J\033[H";
     }
 
     cout << files;
 
-    Bitboard white = p.occupied(White);
+    auto white = p.occupied(White);
 
     for (int y = 7; y >= 0; --y) {
         cout << y + 1 << "  ";
@@ -180,7 +179,7 @@ void draw(const State& state, bool color, bool check) {
     cout << files << '\n';
 }
 
-// Итеративное углубление и вывод анализа
+// Итеративное углубление
 void print_analysis(const Position& p) {
     using namespace std::chrono;
 
@@ -200,7 +199,6 @@ void print_analysis(const Position& p) {
 
     cout << "\nАнализ позиции...\n\n";
 
-    // Iterative Deepening
     for (int d = 1; d <= MAX_DEPTH; ++d) {
         try {
             auto lines = engine::analyze(
@@ -211,19 +209,17 @@ void print_analysis(const Position& p) {
                 TOP_MOVES
             );
 
-            // Проверяем, успели ли завершить итерацию
             if (engine::Clock::now() >= limits.deadline) {
                 break;
             }
 
-            // Сохраняем результат завершённой итерации
             best = std::move(lines);
 
         } catch (const engine::Timeout&) {
             break;
         }
 
-        // Промежуточный результат поиска
+        // Результат текущей итерации
         cout << "Глубина " << d
              << "  "
              << engine::format(best.front().score)
@@ -239,27 +235,27 @@ void print_analysis(const Position& p) {
         }
     }
 
-    // Статистика поиска
-    auto elapsed = engine::Clock::now() - start;
+    // Статистика
+    auto us = duration_cast<microseconds>(
+        engine::Clock::now() - start
+    ).count();
 
-    auto ms = duration_cast<milliseconds>(elapsed).count();
-    auto us = duration_cast<microseconds>(elapsed).count();
-
-    cout << "\nВремя: " << ms << " мс\n";
-    cout << "Узлов: " << limits.nodes << '\n';
+    cout << "\nВремя: " << us / 1000 << " мс";
+    cout << "  Узлов: " << limits.nodes;
 
     if (us > 0) {
-        cout << "NPS: "
-             << limits.nodes * 1000000ULL / us
-             << '\n';
+        cout << "  NPS: "
+             << limits.nodes * 1000000ULL / us;
     }
+
+    cout << '\n';
 
     if (best.empty()) {
         cout << "Не завершена глубина 1. Увеличь THINK_MS.\n";
         return;
     }
 
-    // Вывод лучших продолжений
+    // Лучшие продолжения
     cout << "\nЛучшие продолжения:\n\n";
 
     for (std::size_t i = 0; i < best.size(); ++i) {
@@ -279,20 +275,30 @@ void print_analysis(const Position& p) {
         cout << '\n';
     }
 
-    // Итоговая рекомендация
     cout << "\nЛучший ход: "
          << san(p, best.front().pv.front(), root)
-         << '\n';
-
-    cout << "Оценка: "
+         << "  Оценка: "
          << engine::format(best.front().score)
          << "\n\n";
 }
 
 int main(int argc, char** argv) {
     bool color = isatty(STDOUT_FILENO) &&
-                 !std::getenv("NO_COLOR") &&
-                 !(argc > 1 && string(argv[1]) == "--ascii");
+                 !std::getenv("NO_COLOR");
+
+    // Автоматический анализ включён по умолчанию
+    bool autoAnalysis = true;
+
+    // Аргументы командной строки
+    for (int i = 1; i < argc; ++i) {
+        if (string(argv[i]) == "--ascii") {
+            color = false;
+        }
+
+        if (string(argv[i]) == "--no-auto") {
+            autoAnalysis = false;
+        }
+    }
 
     std::vector<State> history(1);
 
@@ -317,8 +323,11 @@ int main(int argc, char** argv) {
         }
 
         cout << "\n";
-        cout << "moves  history  eval  go  undo  new  help  quit\n";
-        cout << "\n";
+        cout << "moves  history  eval  go  auto  undo  new  help  quit\n";
+
+        cout << "Автоанализ: "
+             << (autoAnalysis ? "ON" : "OFF")
+             << '\n';
 
         // Проверка завершения партии
         if (moves.empty()) {
@@ -329,8 +338,15 @@ int main(int argc, char** argv) {
             } else {
                 cout << "Пат! Ничья.\n";
             }
-        } else if (check) {
-            cout << "Шах!\n";
+        } else {
+            if (check) {
+                cout << "Шах!\n";
+            }
+
+            // Автоматический анализ позиции
+            if (autoAnalysis) {
+                print_analysis(p);
+            }
         }
 
         while (true) {
@@ -346,6 +362,21 @@ int main(int argc, char** argv) {
                 return 0;
             }
 
+            // Переключение автоматического анализа
+            if (input == "auto") {
+                autoAnalysis = !autoAnalysis;
+
+                cout << "Автоанализ: "
+                     << (autoAnalysis ? "ON" : "OFF")
+                     << '\n';
+
+                if (autoAnalysis && !moves.empty()) {
+                    print_analysis(p);
+                }
+
+                continue;
+            }
+
             // Новая партия
             if (input == "new") {
                 history.resize(1);
@@ -354,9 +385,11 @@ int main(int argc, char** argv) {
 
             // Отмена последнего хода
             if (input == "undo") {
-                if (history.size() > 1) {
-                    history.pop_back();
+                if (history.size() == 1) {
+                    continue;
                 }
+
+                history.pop_back();
 
                 break;
             }
@@ -369,6 +402,7 @@ int main(int argc, char** argv) {
                 cout << "  history  История партии\n";
                 cout << "  eval     Статическая оценка\n";
                 cout << "  go       Анализ движком\n";
+                cout << "  auto     Переключить автоанализ\n";
                 cout << "  undo     Отменить ход\n";
                 cout << "  new      Новая партия\n";
                 cout << "  help     Список команд\n";
@@ -427,7 +461,7 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Обработка завершённой партии
+            // Завершённая партия
             if (moves.empty()) {
                 cout << "Партия завершена. "
                      << "Используй new или undo.\n";
@@ -444,13 +478,13 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            // Анализ позиции
+            // Ручной анализ
             if (input == "go") {
                 print_analysis(p);
                 continue;
             }
 
-            // Поддержка записи рокировки через ноль
+            // Поддержка рокировки через ноль
             std::replace(
                 input.begin(),
                 input.end(),
@@ -460,7 +494,7 @@ int main(int argc, char** argv) {
 
             bool found = false;
 
-            // Поиск введённого хода
+            // Поиск хода среди легальных
             for (Move m : moves) {
                 string name = san(p, m, moves);
 
